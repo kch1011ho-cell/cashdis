@@ -11,6 +11,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="지출결의서" />
   <meta name="theme-color" content="#f59e0b" />
+  <link rel="manifest" href="manifest.json" />
+  <meta name="mobile-web-app-capable" content="yes" />
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -71,6 +73,11 @@
           <option value="half">A4 반장 (1/2)</option>
           <option value="two-up">A4 한 장에 2매</option>
         </select>
+
+        <!-- 앱 설치 버튼 (설치 가능할 때만 자동 표시) -->
+        <button type="button" id="pwa-install-btn" class="hidden rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 text-xs sm:text-sm font-semibold transition shadow-sm">
+          📲 앱 설치
+        </button>
 
         <!-- 백업/복원 버튼 그룹 -->
         <button type="button" onclick="pickSaveFolder()" class="rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3 py-2 text-xs sm:text-sm font-semibold transition">
@@ -1053,7 +1060,7 @@
       `).join('');
     }
 
-    // 파일 불러오기 (요구사항 2: 즉시 등록 및 자동 탭 전환)
+    // 파일 불러오기 (즉시 등록 및 자동 탭 전환)
     function appendImportLog(msg) {
       const log = document.getElementById('import-log');
       if (!log) return;
@@ -1583,6 +1590,39 @@
           }
         });
       }
+    });
+  </script>
+
+  <script>
+    // PWA 서비스 워커 등록
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+
+    // 안드로이드/PC '앱 설치' 버튼 연동
+    let deferredPrompt = null;
+    const installBtn = document.getElementById('pwa-install-btn');
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (installBtn) installBtn.classList.remove('hidden');
+    });
+
+    if (installBtn) {
+      installBtn.addEventListener('click', async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        await deferredPrompt.userChoice;
+        deferredPrompt = null;
+        installBtn.classList.add('hidden');
+      });
+    }
+
+    window.addEventListener('appinstalled', () => {
+      if (installBtn) installBtn.classList.add('hidden');
     });
   </script>
 </body>
