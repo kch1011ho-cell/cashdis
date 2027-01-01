@@ -49,6 +49,9 @@
             JITOOL 제일타카(주)
           </span>
           <span class="text-xs text-slate-500">사업자번호 214-86-92248</span>
+          <span id="folder-chip" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">
+            저장폴더: 브라우저 다운로드
+          </span>
         </div>
         <h1 class="text-xl sm:text-2xl font-bold text-slate-900">지출결의서 · 거래처관리 시스템</h1>
         <p class="text-xs sm:text-sm text-slate-500">
@@ -70,6 +73,9 @@
         </select>
 
         <!-- 백업/복원 버튼 그룹 -->
+        <button type="button" onclick="pickSaveFolder()" class="rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3 py-2 text-xs sm:text-sm font-semibold transition">
+          저장폴더 지정
+        </button>
         <button type="button" onclick="exportExpensesCsv()" class="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-xs sm:text-sm font-semibold transition">
           CSV 내보내기
         </button>
@@ -1199,8 +1205,111 @@
       }
     }
 
+    const FOLDER_LABEL_KEY = 'jitool_save_folder_name';
+    const FS_DB_NAME = 'jitool_fs_handles';
+    let savedDirHandle = null;
+
+    function openFsHandleDb() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error('no_idb')); return; }
+        const req = indexedDB.open(FS_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('handles')) {
+            req.result.createObjectStore('handles');
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function persistDirHandle(handle) {
+      try {
+        const db = await openFsHandleDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('handles', 'readwrite');
+          tx.objectStore('handles').put(handle, 'saveDir');
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch {}
+    }
+
+    async function restoreDirHandle() {
+      try {
+        const db = await openFsHandleDb();
+        const handle = await new Promise((resolve, reject) => {
+          const tx = db.transaction('handles', 'readonly');
+          const req = tx.objectStore('handles').get('saveDir');
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+        if (handle) {
+          savedDirHandle = handle;
+          updateFolderChip(handle.name);
+        } else {
+          const label = localStorage.getItem(FOLDER_LABEL_KEY);
+          if (label) updateFolderChip(label + ' (재지정 필요)');
+        }
+      } catch {
+        const label = localStorage.getItem(FOLDER_LABEL_KEY);
+        if (label) updateFolderChip(label + ' (재지정 필요)');
+      }
+    }
+
+    function updateFolderChip(name) {
+      const chip = document.getElementById('folder-chip');
+      if (!chip) return;
+      chip.textContent = name ? `저장폴더: ${name}` : '저장폴더: 브라우저 다운로드';
+    }
+
+    async function pickSaveFolder() {
+      if (typeof window.showDirectoryPicker !== 'function') {
+        showStatus('저장폴더 지정은 Chrome 또는 Edge 브라우저에서 지원됩니다.', true);
+        return;
+      }
+      try {
+        const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        savedDirHandle = handle;
+        localStorage.setItem(FOLDER_LABEL_KEY, handle.name);
+        await persistDirHandle(handle);
+        updateFolderChip(handle.name);
+        showStatus(`저장폴더가 '${handle.name}'(으)로 지정되었습니다. 이제 CSV/JSON 백업이 이 폴더에 바로 저장됩니다.`);
+      } catch (err) {
+        if (err && err.name !== 'AbortError') {
+          showStatus('저장폴더 지정에 실패했습니다.', true);
+        }
+      }
+    }
+
+    async function saveFileToFolderOrDownload(content, filename, mime) {
+      if (savedDirHandle && typeof savedDirHandle.getFileHandle === 'function') {
+        try {
+          let perm = await savedDirHandle.queryPermission({ mode: 'readwrite' });
+          if (perm !== 'granted') {
+            perm = await savedDirHandle.requestPermission({ mode: 'readwrite' });
+          }
+          if (perm === 'granted') {
+            const fh = await savedDirHandle.getFileHandle(filename, { create: true });
+            const writable = await fh.createWritable();
+            await writable.write(new Blob([content], { type: mime }));
+            await writable.close();
+            showStatus(`지정폴더(${savedDirHandle.name})에 저장되었습니다: ${filename}`);
+            return;
+          }
+        } catch {}
+      }
+      const blob = new Blob([content], { type: mime });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      showStatus(`파일이 다운로드되었습니다: ${filename}`);
+    }
+
     // CSV / JSON 백업 및 복원
-    function exportExpensesCsv() {
+    async function exportExpensesCsv() {
       const rows = getExpenses();
       const headers = ['일자', '계정과목', '상호명', '사업자번호', '첨부유형', '품목', '공급가액', '부가세', '합계', '지급내용', '결제계좌번호', '예금주명', '승인번호', '신청인'];
       const lines = [headers.join(',')];
@@ -1210,27 +1319,17 @@
           e.supply, e.vat, e.total, e.desc, e.accountNo, e.depositor, e.approvalNo, e.applicant || getApplicantName()
         ].map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
       });
-      const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `제일타카_지출결의서_${getTodayStr()}.csv`;
-      a.click();
-      showStatus('CSV 파일이 다운로드되었습니다.');
+      await saveFileToFolderOrDownload('\ufeff' + lines.join('\n'), `제일타카_지출결의서_${getTodayStr()}.csv`, 'text/csv;charset=utf-8;');
     }
 
-    function exportJsonBackup() {
+    async function exportJsonBackup() {
       const payload = {
         vendors: getVendors(),
         expenses: getExpenses(),
         applicant: getApplicantName(),
         exportedAt: new Date().toISOString()
       };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `jitool_backup_${getTodayStr()}.json`;
-      a.click();
-      showStatus('JSON 백업 파일이 다운로드되었습니다.');
+      await saveFileToFolderOrDownload(JSON.stringify(payload, null, 2), `jitool_backup_${getTodayStr()}.json`, 'application/json');
     }
 
     async function importJsonBackup(event) {
@@ -1457,6 +1556,7 @@
     // 초기화
     window.addEventListener('DOMContentLoaded', () => {
       seedDefaults();
+      restoreDirHandle();
       document.getElementById('applicant-name-input').value = getApplicantName();
       populateVendorSelect();
       renderVendors();
